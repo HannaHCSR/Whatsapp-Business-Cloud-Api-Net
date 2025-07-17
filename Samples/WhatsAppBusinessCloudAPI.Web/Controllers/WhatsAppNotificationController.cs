@@ -19,7 +19,7 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
         private readonly IWhatsAppBusinessClient _whatsAppBusinessClient;
         private readonly WhatsAppBusinessCloudApiConfig _whatsAppConfig;
         private readonly IWebHostEnvironment _webHostEnvironment;
-        private string VerifyToken = "<YOUR VERIFY TOKEN STRING>";
+        private string VerifyToken = "mi_token_123";
         private List<TextMessage> textMessage;
         private List<AudioMessage> audioMessage;
         private List<ImageMessage> imageMessage;
@@ -64,12 +64,18 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
             return Ok(hubChallenge);
         }
 
+        [HttpGet("hola")]
+        public ActionResult<string> HolaMundo()
+        {
+            return "Hola Mundo";
+        }
+
         [HttpPost("receive/TextMessage")]
         public async Task<IActionResult> ReceiveWhatsAppTextMessage([FromBody] JsonElement messageReceived)
         {
             try
             {
-                if (messageReceived.ValueKind == JsonValueKind.Undefined)
+                ro if (messageReceived.ValueKind == JsonValueKind.Undefined)
                 {
                     return BadRequest(new
                     {

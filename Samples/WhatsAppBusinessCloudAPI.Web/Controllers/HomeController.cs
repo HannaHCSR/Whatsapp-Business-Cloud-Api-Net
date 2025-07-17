@@ -482,6 +482,18 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
                 textTemplateMessage.Template.Language = new TextMessageLanguage();
                 textTemplateMessage.Template.Language.Code = "en_US";
 
+                textTemplateMessage.Template.Components = new List<TextMessageComponent>();
+                if (!string.IsNullOrWhiteSpace(sendTemplateMessageViewModel.TemplateParams))
+                {
+                    textTemplateMessage.Template.Components.Add(new TextMessageComponent
+                    {
+                        Type = "body",
+                        Parameters = sendTemplateMessageViewModel.TemplateParams.Split('#')
+                            .Select(p => new TextMessageParameter { Type = "text", Text = p })
+                            .ToList()
+                    });
+                }
+
                 var results = await _whatsAppBusinessClient.SendTextMessageTemplateAsync(textTemplateMessage);
 
                 if (results != null)
