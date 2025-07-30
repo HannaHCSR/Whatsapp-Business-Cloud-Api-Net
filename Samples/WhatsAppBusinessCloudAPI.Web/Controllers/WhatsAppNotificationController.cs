@@ -75,7 +75,7 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
         {
             try
             {
-                ro if (messageReceived.ValueKind == JsonValueKind.Undefined)
+                if (messageReceived.ValueKind == JsonValueKind.Undefined)
                 {
                     return BadRequest(new
                     {
@@ -137,7 +137,7 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
 						_logger.LogInformation(JsonSerializer.Serialize(textMessage, JsonSerializerOptions));
 
                         await _whatsAppBusinessClient.MarkMessageAsReadAsync(await GetMarkMessageRequestAsync(textMessageReceived));
-
+                            
                         TextMessageReplyRequest textMessageReplyRequest = new TextMessageReplyRequest();
                         textMessageReplyRequest.Context = new WhatsappBusiness.CloudApi.Messages.ReplyRequests.TextMessageContext();
                         textMessageReplyRequest.Context.MessageId = textMessage.SingleOrDefault().Id;
