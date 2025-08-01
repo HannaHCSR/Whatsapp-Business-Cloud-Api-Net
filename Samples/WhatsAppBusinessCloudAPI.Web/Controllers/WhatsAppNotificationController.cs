@@ -1,8 +1,11 @@
-﻿using Microsoft.AspNetCore.Mvc;
+﻿using AutoMapper;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using SharpCompress.Common;
 using System.Net;
 using System.Text.Json;
 using WhatsappBusiness.CloudApi.Configurations;
+using WhatsappBusiness.CloudApi.Database;
 using WhatsappBusiness.CloudApi.Exceptions;
 using WhatsappBusiness.CloudApi.Interfaces;
 using WhatsappBusiness.CloudApi.Messages.ReplyRequests;
@@ -19,6 +22,10 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
         private readonly IWhatsAppBusinessClient _whatsAppBusinessClient;
         private readonly WhatsAppBusinessCloudApiConfig _whatsAppConfig;
         private readonly IWebHostEnvironment _webHostEnvironment;
+        private readonly ITextMessageRepository _textMessageRepository;
+        private readonly IMapper _mapper;
+
+
         private string VerifyToken = "mi_token_123";
         private List<TextMessage> textMessage;
         private List<AudioMessage> audioMessage;
@@ -36,14 +43,23 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
             WriteIndented = true
         };
 
-        public WhatsAppNotificationController(ILogger<WhatsAppNotificationController> logger, IWhatsAppBusinessClient whatsAppBusinessClient,
-            IOptions<WhatsAppBusinessCloudApiConfig> whatsAppConfig, IWebHostEnvironment webHostEnvironment)
+        public WhatsAppNotificationController(
+                   ILogger<WhatsAppNotificationController> logger,
+                   IWhatsAppBusinessClient whatsAppBusinessClient,
+                   IOptions<WhatsAppBusinessCloudApiConfig> whatsAppConfig,
+                   IWebHostEnvironment webHostEnvironment,
+                   ITextMessageRepository textMessageRepository, // Se agrega la inyección de dependencia del repositorio,
+                   IMapper mapper // Inyección de AutoMapper
+               )
         {
             _logger = logger;
             _whatsAppBusinessClient = whatsAppBusinessClient;
             _whatsAppConfig = whatsAppConfig.Value;
             _webHostEnvironment = webHostEnvironment;
+            _textMessageRepository = textMessageRepository; // Asignamos la dependencia al campo privado
+            _mapper = mapper; // Asignamos el mapper
         }
+
 
         // Required step for configuring webhook to WhatsApp Cloud API
         // Make sure the verifytoken matches with the hubverifytoken returned from whatsapp.
@@ -94,7 +110,10 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
                     {
                         var messageStatusReceived = JsonSerializer.Deserialize<UserInitiatedMessageSentStatus>(messageReceived.GetRawText());
                         var messageStatusResults = new List<UserInitiatedStatus>(messageStatusReceived.Entry.SelectMany(x => x.Changes).SelectMany(x => x.Value.Statuses));
-                        _logger.LogInformation(JsonSerializer.Serialize(messageStatusResults, JsonSerializerOptions));
+                        _logger.LogInformation(JsonSerializer.Serialize(messageStatusReceived, JsonSerializerOptions));
+
+                        var messageId = messageStatusResults.FirstOrDefault()?.Id;
+                        await _textMessageRepository.UpdateStatusByMessageIdAsync(messageId, messageStatusResults.First().Status);
 
                         return Ok(new
                         {
@@ -106,7 +125,10 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
                     {
                         var messageStatusReceived = JsonSerializer.Deserialize<UserInitiatedMessageDeliveredStatus>(messageReceived.GetRawText());
                         var messageStatusResults = new List<UserInitiatedMessageDeliveryStatus>(messageStatusReceived.Entry.SelectMany(x => x.Changes).SelectMany(x => x.Value.Statuses));
-                        _logger.LogInformation(JsonSerializer.Serialize(messageStatusResults, JsonSerializerOptions));
+                        _logger.LogInformation(JsonSerializer.Serialize(messageReceived, JsonSerializerOptions));
+
+                        var messageId = messageStatusResults.FirstOrDefault()?.Id;
+                        await _textMessageRepository.UpdateStatusByMessageIdAsync(messageId, messageStatusResults.First().Status);
 
                         return Ok(new
                         {
@@ -130,29 +152,67 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
                 {
                     var messageType = changesResult.GetProperty("messages")[0].GetProperty("type").GetString();
 
-					if (messageType.Equals("text"))
+                    if (messageType.Equals("text"))
                     {
+                        
                         var textMessageReceived = JsonSerializer.Deserialize<MessageReceived<TextMessage>>(messageReceived.GetRawText());
-                        textMessage = new List<TextMessage>(textMessageReceived.Entry.SelectMany(x => x.Changes).SelectMany(x => x.Value.Messages));
-						_logger.LogInformation(JsonSerializer.Serialize(textMessage, JsonSerializerOptions));
+                        List<TextMessage> textMessage = new List<TextMessage>(textMessageReceived.Entry.SelectMany(x => x.Changes).SelectMany(x => x.Value.Messages));
+                        _logger.LogInformation(JsonSerializer.Serialize(textMessageReceived, JsonSerializerOptions));
 
-                        await _whatsAppBusinessClient.MarkMessageAsReadAsync(await GetMarkMessageRequestAsync(textMessageReceived));
-                            
-                        TextMessageReplyRequest textMessageReplyRequest = new TextMessageReplyRequest();
-                        textMessageReplyRequest.Context = new WhatsappBusiness.CloudApi.Messages.ReplyRequests.TextMessageContext();
-                        textMessageReplyRequest.Context.MessageId = textMessage.SingleOrDefault().Id;
-                        textMessageReplyRequest.To = textMessage.SingleOrDefault().From;
-                        textMessageReplyRequest.Text = new WhatsAppText();
-                        textMessageReplyRequest.Text.Body = "Your Message was received. Processing the request shortly";
-                        textMessageReplyRequest.Text.PreviewUrl = false;
+                        var entryId = textMessageReceived.Entry.First().Id;
+                        var singleTextMessage = textMessage.SingleOrDefault();
 
-                        await _whatsAppBusinessClient.SendTextMessageAsync(textMessageReplyRequest);
+                        // Usamos AutoMapper para mapear el mensaje recibido
+                        var textMessageEntity = _mapper.Map<TextMessageEntity>(singleTextMessage);
+                        textMessageEntity.EntryId = entryId;
+
+                        // Almacenamos el mensaje recibido
+                        await _textMessageRepository.CreateAsync(textMessageEntity);
+
+                        var data = await _whatsAppBusinessClient.MarkMessageAsReadAsync(await GetMarkMessageRequestAsync(textMessageReceived));
+
+
+                        // Enviar la respuesta Aujtomatica
+                        if (await _textMessageRepository.ExistsAsync(x => x.EntryId == entryId) != true)
+                        {
+                            var textMessageReplyRequest = new TextMessageReplyRequest
+                            {
+                                Context = new TextMessageContext
+                                {
+                                    MessageId = singleTextMessage.Id
+                                },
+                                To = singleTextMessage.From,
+                                Text = new WhatsAppText
+                                {
+                                    Body = "Your Message was received. Processing the request shortly",
+                                    PreviewUrl = false
+                                }
+                            };
+
+                            var result = await _whatsAppBusinessClient.SendTextMessageAsync(textMessageReplyRequest);
+                            _logger.LogInformation(JsonSerializer.Serialize(result, JsonSerializerOptions));
+
+                            // Actualizamos el mensaje que ya fue almacenado con el nuevo estado
+                            if (result?.Messages?.FirstOrDefault() != null)
+                            {
+                                var messageId = result.Messages.First().Id; // Este es el ID de la respuesta enviada
+
+                                // Actualizar el mensaje original con el ID del mensaje enviado
+                                textMessageEntity.MessageId = messageId;
+                                textMessageEntity.Status = "sent"; // Puedes actualizar también el estado si corresponde
+
+                                // Actualizamos el mensaje en la base de datos
+                                await _textMessageRepository.UpdateMessageIdAsync(textMessageEntity.WamId, messageId);
+                            }
+                        }
+                        
 
                         return Ok(new
                         {
-                            Message = "Text Message received"
+                            Message = "Text Message received and reply sent"
                         });
                     }
+
 
                     if (messageType.Equals("image"))
                     {
@@ -397,7 +457,7 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
             markMessageRequest.Status = "read";
             markMessageRequest.TypingIndicator = new TypingIndicator();
 
-			return markMessageRequest;
+            return markMessageRequest;
 
         }
     }

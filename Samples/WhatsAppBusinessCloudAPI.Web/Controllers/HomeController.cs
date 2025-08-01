@@ -2,12 +2,15 @@
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.Extensions.Options;
 using System.Diagnostics;
+using System.Text.Json;
 using WhatsappBusiness.CloudApi;
 using WhatsappBusiness.CloudApi.AccountMetrics;
 using WhatsappBusiness.CloudApi.Configurations;
+using WhatsappBusiness.CloudApi.Database;
 using WhatsappBusiness.CloudApi.Exceptions;
 using WhatsappBusiness.CloudApi.Interfaces;
 using WhatsappBusiness.CloudApi.Media.Requests;
+using WhatsappBusiness.CloudApi.Messages.ReplyRequests;
 using WhatsappBusiness.CloudApi.Messages.Requests;
 using WhatsappBusiness.CloudApi.Response;
 using WhatsAppBusinessCloudAPI.Web.Extensions.Alerts;
@@ -22,14 +25,23 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
         private readonly IWhatsAppBusinessClient _whatsAppBusinessClient;
         private readonly WhatsAppBusinessCloudApiConfig _whatsAppConfig;
         private readonly IWebHostEnvironment _environment;
+        private readonly ITextMessageRepository _textMessageRepository;
+        private JsonSerializerOptions JsonSerializerOptions => new JsonSerializerOptions
+        {
+            WriteIndented = true
+        };
 
-        public HomeController(ILogger<HomeController> logger, IWhatsAppBusinessClient whatsAppBusinessClient,
-            IOptions<WhatsAppBusinessCloudApiConfig> whatsAppConfig, IWebHostEnvironment environment)
+        public HomeController(ILogger<HomeController> logger,
+                              IWhatsAppBusinessClient whatsAppBusinessClient,
+                              IOptions<WhatsAppBusinessCloudApiConfig> whatsAppConfig,
+                              IWebHostEnvironment environment,
+                              ITextMessageRepository textMessageRepository)
         {
             _logger = logger;
             _whatsAppBusinessClient = whatsAppBusinessClient;
             _whatsAppConfig = whatsAppConfig.Value;
             _environment = environment;
+            _textMessageRepository = textMessageRepository;
         }
 
         public IActionResult Index()
@@ -48,15 +60,56 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
         {
             try
             {
-                TextMessageRequest textMessageRequest = new TextMessageRequest();
-                textMessageRequest.To = sendTextMessageViewModel.RecipientPhoneNumber;
-                textMessageRequest.Text = new WhatsAppText();
-                textMessageRequest.Text.Body = sendTextMessageViewModel.Message;
-                textMessageRequest.Text.PreviewUrl = false;
+                // Crear el objeto de solicitud para el mensaje
+                TextMessageReplyRequest textMessageRequest = new TextMessageReplyRequest
+                {
+                    To = sendTextMessageViewModel.RecipientPhoneNumber,
+                    Text = new WhatsAppText
+                    {
+                        Body = sendTextMessageViewModel.Message,
+                        PreviewUrl = false
+                    }
+                };
 
+                // Verifica si tenemos un WamId (mensaje original) y lo agregamos al contexto
+                if (!string.IsNullOrEmpty(sendTextMessageViewModel.MessageId))
+                {
+                    textMessageRequest.Context = new  TextMessageContext
+                    {
+                        MessageId = sendTextMessageViewModel.MessageId  // Usamos el WamId del mensaje original para vincular la respuesta
+                    };
+                }
+
+                // Enviar el mensaje
                 var results = await _whatsAppBusinessClient.SendTextMessageAsync(textMessageRequest);
+                _logger.LogInformation(JsonSerializer.Serialize(results, JsonSerializerOptions));
 
-                return RedirectToAction(nameof(Index)).WithSuccess("Success", "Successfully sent text message");
+                // Obtener el MessageId de la respuesta
+                var sentMessageId = results?.Messages?.FirstOrDefault()?.Id;
+
+                if (!string.IsNullOrEmpty(sentMessageId))
+                {
+                    // Almacenar el mensaje enviado en la base de datos
+                    var sentMessageEntity = new TextMessageEntity
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        PhoneNumber = sendTextMessageViewModel.RecipientPhoneNumber,
+                        Text = sendTextMessageViewModel.Message,
+                        MessageId = sentMessageId,   // Guardamos el MessageId de la respuesta
+                        WamId = sendTextMessageViewModel.MessageId,  // Guardamos el WamId del mensaje original
+                        Direction = Direction.Outgoing,
+                        Status = "sent",
+                        Timestamp = DateTime.UtcNow.Ticks // O el timestamp apropiado
+                    };
+
+                    // Almacenar el mensaje de salida
+                    await _textMessageRepository.CreateAsync(sentMessageEntity);
+
+                    // Si es necesario, también puedes actualizar el estado del mensaje original
+                    // await _textMessageRepository.UpdateStatusByMessageIdAsync(sentMessageId, "sent");
+                }
+
+                return RedirectToAction(nameof(SendWhatsAppTextMessage)).WithSuccess("Success", "Successfully sent text message");
             }
             catch (WhatsappBusinessCloudAPIException ex)
             {
@@ -64,6 +117,7 @@ namespace WhatsAppBusinessCloudAPI.Web.Controllers
                 return View().WithDanger("Error", ex.Message);
             }
         }
+
 
         public IActionResult SendWhatsAppMediaMessage()
         {

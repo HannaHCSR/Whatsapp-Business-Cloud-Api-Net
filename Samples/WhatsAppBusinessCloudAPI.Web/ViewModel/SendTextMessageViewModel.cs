@@ -9,5 +9,6 @@
     {
         public string RecipientPhoneNumber { get; set; }
         public string Message { get; set; }
+        public string MessageId { get; set; }         // This may be ignored when sending a Template
     }
 }

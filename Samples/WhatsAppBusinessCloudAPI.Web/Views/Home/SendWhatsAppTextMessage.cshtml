@@ -1,4 +1,4 @@
-﻿@model SendTemplateMessageViewModel
+﻿@model SendTextMessageViewModel
 @{
 	ViewData["Title"] = "Send WhatsApp Text Message Page";
 	ViewData["CurrentPage"] = "Send WhatsApp Text Message";
@@ -27,6 +27,11 @@
 							<label class="control-label">Message</label>
 							<input asp-for="Message" class="form-control" />
 							<span asp-validation-for="Message" class="form-control" />
+						</div>
+						<div class="form-group">
+							<label class="control-label">Message</label>
+							<input asp-for="MessageId" class="form-control" />
+							<span asp-validation-for="MessageId" class="form-control" />
 						</div>
 					</div> <!--/. card-body -->
 					<div class="card-footer">
